@@ -170,4 +170,127 @@ if(stream){stop();return;}
 $("start").disabled=true;
 try{
   audio();
-  stream=await 
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1,...($("mic").value&&{deviceId:{exact:$("mic").value}})}});
+  await ctx.resume();
+  const an=ctx.createAnalyser(); an.fftSize=8192;
+  const hp=ctx.createBiquadFilter(); hp.type="highpass"; hp.frequency.value=30;
+  const lp=ctx.createBiquadFilter(); lp.type="lowpass"; lp.frequency.value=2500;
+  ctx.createMediaStreamSource(stream).connect(hp).connect(lp).connect(an);
+  navigator.mediaDevices.enumerateDevices().then(list=>{const cur=$("mic").value; $("mic").length=1; list.filter(d=>d.kind==="audioinput"&&d.deviceId&&d.deviceId!=="default").forEach((d,i)=>$("mic").add(new Option(d.label||"مايك "+(i+1),d.deviceId))); $("mic").value=cur;}).catch(()=>{});
+  let fresh=true;
+  const buf=new Float32Array(an.fftSize), mine=stream; let last=0;
+  hist=[]; $("start").textContent="إيقاف"; $("info").textContent="اعزف نغمة…";
+  (function loop(now){
+   if(stream!==mine) return;
+   requestAnimationFrame(loop);
+   if(!now||now-last<60||now<muteUntil) return;
+   last=now; an.getFloatTimeDomainData(buf);
+   const f=detectPitch(buf,ctx.sampleRate);
+   if(f>=35&&f<=2000&&fresh){fresh=false; muteUntil=now+100; return;}
+   if(f<35||f>2000){fresh=true; push(null); hist=[]; cheer(false); document.body.classList.remove("ok"); draw(); return;}
+   if(hist.length&&Math.abs(1200*Math.log2(f/hist[hist.length-1]))>60) hist=[];
+   hist.push(f); while(hist.length>+$("smooth").value) hist.shift();
+   if(hist.length>2){
+    const med=[...hist].sort((x,y)=>x-y)[hist.length>>1];
+    const good=hist.filter(x=>Math.abs(1200*Math.log2(x/med))<12);
+    show(good.reduce((p,x)=>p+x,0)/good.length);
+   }
+   draw();
+  })();
+}catch(e){stop("ما قدرت أشغّل المايك. افتح الرابط في المتصفح واسمح له");}
+$("start").disabled=false;
+};
+$("mic").onchange=()=>{if(stream){stop(); $("start").click();}};
+$("maqam").onchange=$("tol").onchange=draw; window.onresize=draw;
+draw(); glide();
+</script>
+<script>
+const R={"خبيتي":[2,"D-TkD-T-"],"سامري":[3,"D-kD-kT-kk-k"],"خماري":[3,"D-TT-kD-T-k-"],"دوسري":[3,"D--D-kT--k-k"],"عرضة":[2,"D---D---T-k-"],"ليوة":[3,"D-kT-kD-DT-k"],"بندري":[2,"D-kDk-T-"],"صوت عربي":[2,"D-kkT-D-DkT-"],"صوت شامي":[2,"DkkTkkD-TkkkTk--"]};
+const KEY="rhythms", ICON={D:"🔴",T:"🔵",k:"⚪","-":""};
+try{const o=JSON.parse(localStorage.getItem(KEY));for(const n in o) if(R[n]) R[n][1]=o[n];}catch(e){}
+let name="خبيتي", step=0, next=0, timer=null, noise=null;
+function grid(){
+$("grid").innerHTML="";
+[...R[name][1]].forEach((h,i)=>{const c=document.createElement("button"); c.textContent=ICON[h]; c.setAttribute("aria-label","ضربة "+(i+1));
+  c.onclick=()=>{const p=[...R[name][1]]; p[i]="DTk-"[("DTk-".indexOf(p[i])+1)%4]; R[name][1]=p.join(""); c.textContent=ICON[p[i]];
+   try{localStorage.setItem(KEY,JSON.stringify(Object.fromEntries(Object.entries(R).map(([n,v])=>[n,v[1]]))))}catch(e){}};
+  $("grid").append(c);});
+}
+Object.keys(R).forEach(n=>{const b=document.createElement("button"); b.textContent=n; b.setAttribute("aria-pressed",n===name);
+b.onclick=()=>{name=n; step=0; [...$("list").children].forEach(x=>x.setAttribute("aria-pressed",x===b)); grid();}; $("list").append(b);});
+function hit(h,t){
+if(h==="-") return;
+const g=ctx.createGain(); g.connect(ctx.destination);
+const len=h==="D"?0.35:0.1;
+g.gain.setValueAtTime(h==="D"?1:h==="T"?0.7:0.25,t); g.gain.exponentialRampToValueAtTime(0.001,t+len);
+let src;
+if(h==="D"){src=ctx.createOscillator(); src.frequency.setValueAtTime(150,t); src.frequency.exponentialRampToValueAtTime(60,t+0.2); src.connect(g);}
+else{src=ctx.createBufferSource(); src.buffer=noise; const f=ctx.createBiquadFilter(); f.type="bandpass"; f.frequency.value=2500; src.connect(f); f.connect(g);}
+src.start(t); src.stop(t+len);
+}
+function tick(){
+while(next<ctx.currentTime+0.15){
+  const [div,p]=R[name]; step%=p.length;
+  hit(p[step],next);
+  const i=step; setTimeout(()=>{if(timer)[...$("grid").children].forEach((c,j)=>c.classList.toggle("now",i===j))},Math.max(0,(next-ctx.currentTime)*1000));
+  next+=60/(+$("bpm").value)/div; step++;
+}
+}
+function halt(){clearInterval(timer); timer=null; $("play").textContent="▶️ تشغيل"; [...$("grid").children].forEach(c=>c.classList.remove("now"));}
+$("play").onclick=async()=>{
+if(timer){halt();return;}
+audio(); await ctx.resume(); if(timer) return;
+if(!noise){noise=ctx.createBuffer(1,ctx.sampleRate/5,ctx.sampleRate); const d=noise.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;}
+step=0; next=ctx.currentTime+0.05; timer=setInterval(tick,25); $("play").textContent="⏹️ إيقاف";
+};
+$("bpm").oninput=()=>$("bpmv").textContent=$("bpm").value;
+function tab(r){ $("rhythms").hidden=!r; $("tuner").hidden=r; $("tabR").setAttribute("aria-pressed",r); $("tabT").setAttribute("aria-pressed",!r);
+if(r){ if(stream) stop(); } else { halt(); draw(); } }
+$("tabR").onclick=()=>tab(true); $("tabT").onclick=()=>tab(false);
+grid();
+</script>
+<script>
+const INST={"العود":[-24,-19,-15,-10,-5,0],"القانون":[-17,-15,-13,-12,-10,-8,-7,-5,-3,-1,0,2,4,5,7,9,11,12,14,16,17,19,21,23,24,26],"الكمان العربي":[-5,2,7,14],"الكمان الغربي":[-5,2,9,16],"الجيتار":[-20,-15,-10,-5,-1,4],"جيتار Drop D":[-22,-15,-10,-5,-1,4],"البيس":[-32,-27,-22,-17],"اليوكليلي":[7,0,4,9],"مخصص":[]};
+Object.keys(INST).forEach(k=>$("inst").add(new Option(k,k)));
+let drone=null, droneBtn=null;
+function hush(){ if(!drone) return; drone.stop(); drone=null; droneBtn.setAttribute("aria-pressed",false); muteUntil=performance.now()+300; }
+function strings(){
+hush(); $("strings").innerHTML="";
+const own=$("inst").value==="مخصص"; $("customBox").hidden=!own;
+const list=own?$("custom").value.split(/[\s,،]+/).map(Number).filter(f=>f>=30&&f<=2000).map(f=>12*Math.log2(f/c4())):INST[$("inst").value];
+list.forEach(base=>{const b=document.createElement("button");
+  const label=()=>{const st=base+(+$("capo").value); const k=Math.round(st); return all[((k%12)+12)%12]+(4+Math.floor(k/12));};
+  b.textContent=label();
+  b.onclick=async()=>{const again=droneBtn===b&&drone; hush(); if(again) return;
+   const st=base+(+$("capo").value), hold=$("hold").checked;
+   audio(); await ctx.resume();
+   const o=ctx.createOscillator(), g=ctx.createGain(), fl=ctx.createBiquadFilter(), t=ctx.currentTime;
+   const fq=c4()*2**(st/12);
+   o.type=hold?"triangle":"sawtooth"; o.frequency.value=fq;
+   fl.type="lowpass"; fl.frequency.setValueAtTime(Math.min(9000,fq*10),t);
+   if(!hold) fl.frequency.exponentialRampToValueAtTime(Math.max(250,fq*1.5),t+1.6);
+   g.gain.setValueAtTime(0.4,t);
+   if(!hold) g.gain.exponentialRampToValueAtTime(0.001,t+2);
+   o.connect(fl); fl.connect(g); g.connect(ctx.destination); o.start(t);
+   if(hold){hush(); drone=o; droneBtn=b; b.setAttribute("aria-pressed",true); muteUntil=Infinity;} else {o.stop(t+2); muteUntil=performance.now()+2300;}
+   hist=[]; if(Math.abs(nearest(st*100).x-st*100)>1) $("maqam").value="كروماتيك"; goal=st*100; big(all[((Math.round(st)%12)+12)%12],false); draw();};
+  $("strings").append(b);});
+}
+["capo","custom","a4"].forEach(id=>$(id).addEventListener("change",strings));
+$("hold").onchange=hush;
+$("tabR").addEventListener("click",hush);
+const SET=["custom","capo","sika","maqam","tol","smooth","a4","inst","bpm"];
+SET.forEach(id=>{try{const v=localStorage.getItem("set-"+id); if(v) $(id).value=v;}catch(e){}
+$(id).addEventListener("change",()=>{try{localStorage.setItem("set-"+id,$(id).value)}catch(e){}});});
+$("bpmv").textContent=$("bpm").value;
+if(!$("inst").value) $("inst").selectedIndex=0;
+$("inst").addEventListener("change",strings); strings(); draw();
+$("sika").addEventListener("input",draw);
+let taps=[];
+$("tap").onclick=()=>{const n=performance.now(); if(taps.length&&n-taps[taps.length-1]>2000) taps=[]; taps.push(n); taps=taps.slice(-5);
+if(taps.length>1){$("bpm").value=Math.round(60000*(taps.length-1)/(n-taps[0])); $("bpm").oninput(); $("bpm").dispatchEvent(new Event("change"));}};
+async function awake(){try{if(document.visibilityState==="visible") await navigator.wakeLock.request("screen");}catch(e){}}
+document.addEventListener("click",awake,{once:true}); document.addEventListener("visibilitychange",awake);
+</script>
+</body>
+</html>
